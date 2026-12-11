@@ -1,0 +1,219 @@
+type: grid
+cards:
+  - type: markdown
+    content: >-
+      {% set sensor = 'sensor.energi_data_service' %}
+
+      {% set today = state_attr(sensor, 'raw_today') or [] %}
+
+      {% set tomorrow = state_attr(sensor, 'raw_tomorrow') or [] %}
+
+      {% set tomorrow_valid = state_attr(sensor, 'tomorrow_valid') %}
+
+
+      {% set all_prices = (today + (tomorrow if tomorrow_valid else [])) |
+      sort(attribute='hour') %}
+
+
+      {# Saml kun fremtidige priser #}
+
+      {% set ns = namespace(prices=[]) %}
+
+      {% for item in all_prices %}
+        {% if as_datetime(item.hour) >= now() %}
+          {% set ns.prices = ns.prices + [item] %}
+        {% endif %}
+      {% endfor %}
+
+      {% set prices = ns.prices %}
+
+
+      {# Gennemsnit af kommende priser #}
+
+      {% if prices | length > 0 %}
+        {% set average = (prices | map(attribute='price') | sum) / (prices | length) %}
+      {% else %}
+        {% set average = 0 %}
+      {% endif %}
+
+
+      {% set cheap_limit = average * 0.70 %}
+
+      {% set expensive_limit = average * 1.20 %}
+
+
+      {# Aktuel pris #}
+
+      {% set price = states(sensor) | float(0) %}
+
+
+      {# Find næste billige og dyre periode #}
+
+      {% set result = namespace(cheap_start=none, cheap_end=none,
+      expensive_start=none, expensive_end=none) %}
+
+
+      {% for i in range(prices | length) %}
+        {% set item = prices[i] %}
+
+        {# Billig #}
+        {% if result.cheap_start is none and item.price <= cheap_limit %}
+          {% set count = namespace(n=0) %}
+          {% for j in range(i, prices | length) %}
+            {% if prices[j].price <= cheap_limit %}
+              {% set count.n = count.n + 1 %}
+            {% else %}
+              {% break %}
+            {% endif %}
+          {% endfor %}
+          {% if count.n >= 4 %}
+            {% set result.cheap_start = item.hour %}
+            {% set result.cheap_end = prices[i + count.n - 1].hour %}
+          {% endif %}
+        {% endif %}
+
+        {# Dyr #}
+        {% if result.expensive_start is none and item.price >= expensive_limit %}
+          {% set count = namespace(n=0) %}
+          {% for j in range(i, prices | length) %}
+            {% if prices[j].price >= expensive_limit %}
+              {% set count.n = count.n + 1 %}
+            {% else %}
+              {% break %}
+            {% endif %}
+          {% endfor %}
+          {% if count.n >= 4 %}
+            {% set result.expensive_start = item.hour %}
+            {% set result.expensive_end = prices[i + count.n - 1].hour %}
+          {% endif %}
+        {% endif %}
+      {% endfor %}
+
+
+      {# ========== OUTPUT ========== #}
+
+
+      **Nuværende Elpris:** {{ '%.2f' | format(price) }} kr/kWh
+
+
+      ---
+
+
+      {% if price <= cheap_limit %}
+
+      ### 🟢 Billig lige nu – fortsæt gerne
+
+      {% elif result.cheap_start %}
+
+      ### 🟢 Billig fra {{ as_datetime(result.cheap_start).strftime('%H:%M') }}
+      til {{ (as_datetime(result.cheap_end) +
+      timedelta(minutes=15)).strftime('%H:%M') }}
+
+      {% else %}
+
+      ### 🟢 Ingen længere billig periode snart
+
+      {% endif %}
+
+
+      {% if price >= expensive_limit %}
+
+      ### 🟠 Dyr lige nu – undgå høj belastning
+
+      {% elif result.expensive_start %}
+
+      ### 🟠 Dyr fra {{ as_datetime(result.expensive_start).strftime('%H:%M') }}
+      til {{ (as_datetime(result.expensive_end) +
+      timedelta(minutes=15)).strftime('%H:%M') }}
+
+      {% else %}
+
+      ### 🟠 Ingen længere dyr periode snart
+
+      {% endif %}
+  - type: custom:apexcharts-card
+    apex_config:
+      chart:
+        height: 350
+      grid:
+        padding:
+          right: 25
+      plotOptions:
+        bar:
+          columnWidth: 75%
+      tooltip:
+        x:
+          format: HH:mm
+        'y':
+          formatter: |
+            EVAL:function(value) {
+              return value.toFixed(2) + " kr/kWh";
+            }
+    all_series_config:
+      unit: ' kr/kWh'
+    experimental:
+      color_threshold: true
+    header:
+      title: Elpris – næste døgn
+      show: true
+      standard_format: true
+      show_states: false
+      colorize_states: true
+    now:
+      show: true
+      label: Nu
+    graph_span: 26h
+    span:
+      start: hour
+      offset: -1h
+    yaxis:
+      - min: 0
+        apex_config:
+          tickAmount: 5
+    series:
+      - entity: sensor.energi_data_service
+        type: column
+        name: Elpris
+        float_precision: 2
+        data_generator: |
+          var now = new Date().getTime();
+          var oneHourAgo = now - 60 * 60 * 1000;
+          var endTime = now + 25 * 60 * 60 * 1000;
+
+          var data = entity.attributes.raw_today.map((item) => {
+            return [
+              new Date(item.hour).getTime(),
+              item.price
+            ];
+          });
+
+          if (entity.attributes.tomorrow_valid) {
+            data = data.concat(
+              entity.attributes.raw_tomorrow.map((item) => {
+                return [
+                  new Date(item.hour).getTime(),
+                  item.price
+                ];
+              })
+            );
+          }
+
+          return data.filter(item =>
+            item[0] >= oneHourAgo &&
+            item[0] <= endTime
+          );
+        color_threshold:
+          - value: 0
+            color: green
+          - value: 1
+            color: lightgreen
+          - value: 2
+            color: orange
+          - value: 3.5
+            color: red
+          - value: 5
+            color: darkred
+        show:
+          extremas: time
+          legend_value: false
+column_span: 1
